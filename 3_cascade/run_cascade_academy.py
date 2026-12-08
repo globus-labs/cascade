@@ -36,6 +36,7 @@ from cascade.agents.agents import (
     Trainer,
     Controller,
 )
+from cascade.agents.executors import PriorityExecutor
 from cascade.agents.config import (
     DatabaseMonitorConfig,
     DynamicsRunnerConfig,
@@ -203,6 +204,15 @@ def parse_args() -> argparse.Namespace:
         help='Agents whose tasks run in a thread pool in this process instead of on the Parsl pool. '
              'Intended for cheap tasks (e.g., auditor with uq_threshold, sampler); local dynamics, '
              'labeler, or trainer use whatever device they name on the launch host'
+    )
+    parser.add_argument(
+        '--prioritize-non-dynamics',
+        type=int,
+        default=1,
+        help='If 1 (default), audit, sampling, labeling and training tasks on the Parsl pool jump ahead of '
+             'queued dynamics tasks (Parsl priority; running tasks are not preempted). With more trajectories '
+             'than tiles they otherwise wait behind the whole dynamics backlog, which delays retraining. '
+             'Set 0 to submit everything with no priority, as in earlier runs, for comparisons.'
     )
     parser.add_argument(
         '--audit-threshold',
@@ -405,6 +415,7 @@ def parse_args() -> argparse.Namespace:
     args.per_trajectory_threshold = bool(args.per_trajectory_threshold)
     args.early_stop_on_uq_spike = bool(args.early_stop_on_uq_spike)
     args.catch_dynamics_crashes = bool(args.catch_dynamics_crashes)
+    args.prioritize_non_dynamics = bool(args.prioritize_non_dynamics)
 
     return args
 
@@ -490,7 +501,7 @@ async def main():
         init_ensemble_weights = [init_weights] * args.n_ensemble
 
     # compute nodes have no internet: load the reference model here so MACE-MP
-    # downloads land in the shared ~/.cache/mace, and bad names/paths fail early
+    # downloads land in the shared ~/.cache/mace
     if args.calc_type == 'mace':
         mace_mp(model=args.calc_model)
     elif not pathlib.Path(args.calc_model).is_file():
@@ -546,15 +557,10 @@ async def main():
         )
 
     # set up parsl
-    # a chunk can only be in one worker at a time + training happens concurrently
-    # note that this is really too many workers since at least one agent is waiting for
-    # a new model while training is happening. can possibly do some math based on the retrain
-    # logic to figure out the real max number of used workers
-    # but this may not make as much sense once we distribute the workflow, so no worries for now
     n_parsl_workers = args.max_workers or len(initial_specs) + args.n_ensemble
     if args.audit_task == 'last_frame_error' and args.target_ferr is None:
         raise ValueError('--audit-task last_frame_error requires --target-ferr')
-    # the Controller calibrates a UQ threshold, so it only applies to the uq_threshold audit
+    # the Controller calibrates a UQ threshold; only applies to the uq_threshold audit
     use_controller = args.audit_task == 'uq_threshold' and args.target_ferr is not None
     n_agents = len(initial_specs) + 5 + (1 if use_controller else 0)  # one dynamics runner per traj and one of each other agent
     if args.parsl_config == 'local':
@@ -564,18 +570,21 @@ async def main():
     config = get_parsl_config(args.parsl_config, str(run_dir / 'parsl'), **parsl_kws)
 
     with ParslPoolExecutor(config=config) as pool, contextlib.ExitStack() as stack:
-        # one pool per local agent so e.g. a sampling backlog can't delay audits;
-        # sized to the trajectory count, which bounds each agent's in-flight tasks
+        # one local pool per local agent;
         local_pools = {}
         for name in args.local_executor:
             local_pools[name] = ThreadPoolExecutor(thread_name_prefix=f'{name}-local')
-            # don't block exit on in-flight tasks, matching the Parsl pool on --max-wall-hours
             stack.callback(local_pools[name].shutdown, wait=False, cancel_futures=True)
         if local_pools:
             print(f'Running tasks locally for agents: {sorted(local_pools)}')
 
+        # tasks of every agent but dynamics run ahead of queued dynamics tasks (see --prioritize-non-dynamics)
+        priority_pool = PriorityExecutor(pool) if args.prioritize_non_dynamics else pool
+
         def executor_for(name: str) -> Executor:
-            return local_pools.get(name, pool)
+            if name in local_pools:
+                return local_pools[name]
+            return pool if name == 'dynamics' else priority_pool
 
         async with await Manager.from_exchange_factory(
             factory=LocalExchangeFactory(),
@@ -771,7 +780,6 @@ async def main():
                     registration=reg
                 )
 
-            # launch the DatabaseMonitor (needs dynamics runners)
             await manager.launch(
                 DatabaseMonitor,
                 kwargs=dict(
@@ -781,7 +789,6 @@ async def main():
                 ),
                 registration=db_reg,
             )
-            # wait for the run to finish, or for --max-wall-hours of batch-job runtime
             try:
                 finished = asyncio.create_task(manager.wait([db_handle]))
                 waits = {finished}
@@ -792,8 +799,6 @@ async def main():
                     task.cancel()
                 if finished not in done:
                     print(f'--max-wall-hours {args.max_wall_hours} reached, shutting down')
-                    # stop callers before the agents they call, so no agent is left waiting on
-                    # an agent that has already exited, and all exit before Parsl goes away
                     waves = [
                         [db_handle, *dyn_handles],
                         [auditor_handle],
@@ -806,8 +811,6 @@ async def main():
                             await manager.shutdown(handle, blocking=False)
                         with contextlib.suppress(TimeoutError):
                             await manager.wait(wave, timeout=60)
-                    # don't wait for in-flight chunks/training; this also deletes the PBS job.
-                    # It clears the pool's DFK, so the `with` block's shutdown becomes a no-op
                     pool.shutdown(wait=False)
             except KeyboardInterrupt:
                 # attempt graceful shutdown on keyboard interrupt
