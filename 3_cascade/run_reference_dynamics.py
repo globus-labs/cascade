@@ -91,6 +91,13 @@ def parse_args() -> argparse.Namespace:
         help='Write a frame to the database every this many steps'
     )
     parser.add_argument(
+        '--traj-ids',
+        type=lambda s: [int(i) for i in s.split(',')],
+        default=None,
+        help='Comma-separated traj_ids to run, as positions in --init-config-json (default: all). '
+             'Keeps the original traj_id, so a rerun of failed trajectories lines up with the full run'
+    )
+    parser.add_argument(
         '--db-url',
         type=str,
         default=os.environ.get('CASCADE_DB_URL'),
@@ -234,6 +241,9 @@ def main():
     run_id = f"reference-{start_time}-{params_hash}"
 
     init_configs = load_initial_configs(args.init_config_json)
+    traj_ids = list(range(len(init_configs))) if args.traj_ids is None else args.traj_ids
+    if bad := [t for t in traj_ids if not 0 <= t < len(init_configs)]:
+        raise ValueError(f'--traj-ids {bad} are outside the {len(init_configs)} configs in {args.init_config_json}')
 
     # Save the init config contents, not just the path, since the file may be edited later
     # (absolute, since it is also Parsl's run dir)
@@ -252,21 +262,21 @@ def main():
         raise FileNotFoundError(f'--calc-model {args.calc_model} is not a local {args.calc_type} checkpoint')
 
     if args.parsl_config == 'local':
-        parsl_kws = dict(workers_per_node=args.max_workers or len(init_configs))
+        parsl_kws = dict(workers_per_node=args.max_workers or len(traj_ids))
     else:
         parsl_kws = dict(queue=args.queue, walltime=args.walltime, nodes_per_job=args.nodes)
     config = get_parsl_config(args.parsl_config, str(run_dir / 'parsl'), **parsl_kws)
 
-    logger.info(f'Running {len(init_configs)} reference trajectories under run_id={run_id}')
+    logger.info(f'Running {len(traj_ids)} reference trajectories under run_id={run_id}')
     with ParslPoolExecutor(config=config) as pool:
         futures = [
             pool.submit(
                 run_reference_trajectory,
-                traj_id, cfg, run_id, args.db_url, args.target_length,
+                traj_id, init_configs[traj_id], run_id, args.db_url, args.target_length,
                 args.calc_type, args.calc_model, args.calc_task, args.device, args.log_level, args.log_interval,
                 args.save_interval,
             )
-            for traj_id, cfg in enumerate(init_configs)
+            for traj_id in traj_ids
         ]
         for future in as_completed(futures):
             future.result()  # re-raise any exception from the worker

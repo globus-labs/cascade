@@ -84,8 +84,9 @@ def get_aurora_config(
                     select_options="",
                     # Number of nodes per PBS job
                     nodes_per_block=nodes_per_job,
-                    # Minimum number of concurrent PBS jobs running workflow
-                    min_blocks=0,
+                    # Keep the jobs for their whole walltime: with 0, Parsl cancels a job after
+                    # 2 min without tasks (e.g. while the driver writes frames) and resubmits later
+                    min_blocks=max_num_jobs,
                     # Maximum number of concurrent PBS jobs running workflow
                     max_blocks=max_num_jobs,
                     # Hardware threads per node
