@@ -846,6 +846,9 @@ class DatabaseMonitor(CascadeAgent):
 
                 self.model_version += 1
 
+                if self.config.weights_store is not None:
+                    weights = await asyncio.to_thread(self.config.weights_store.proxy, weights)
+
                 for runner in self.dynamics_runners:
                     try:
                         await runner.receive_weights(weights, self.model_version)

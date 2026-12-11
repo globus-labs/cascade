@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         Chunk
     )
     import pandas as pd
+    from proxystore.store import Store
     from cascade.learning.finetuning import MultiHeadConfig, ReplaySampler
 
 @dataclass
@@ -190,3 +191,6 @@ class DatabaseMonitorConfig(CascadeAgentConfig):
     """How many labeled frames to trigger retraining"""
     retrain_fraction: float = 0.5
     """What fraction of trajectories with labeled frames to retrain"""
+    weights_store: Store | None = None
+    """If set, each new model version is put in this store once and the dynamics runners receive a
+    proxy, so dynamics tasks carry a small reference instead of a full copy of the weights"""
