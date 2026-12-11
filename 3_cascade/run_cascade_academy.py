@@ -26,6 +26,8 @@ from parsl.executors import HighThroughputExecutor
 from academy.logging.recommended import recommended_logging
 from academy.exchange import LocalExchangeFactory
 from academy.manager import Manager
+from proxystore.connectors.file import FileConnector
+from proxystore.store import Store, register_store
 
 from cascade.agents.agents import (
     DatabaseMonitor,
@@ -500,6 +502,13 @@ async def main():
         init_weights = learner.serialize_model(learner.get_model(mace_mp(model=args.learner_model).models[0]))
         init_ensemble_weights = [init_weights] * args.n_ensemble
 
+    # Dynamics tasks get the weights as a ProxyStore proxy (one file per model version, under the run
+    # directory so compute nodes can read it) instead of a full copy each, which otherwise fills the
+    # controller and interchange memory with one copy per task in flight
+    weights_store = Store('cascade-weights', FileConnector(str(run_dir / 'proxystore')))
+    register_store(weights_store)
+    init_weights_proxy = weights_store.proxy(init_ensemble_weights)
+
     # compute nodes have no internet: load the reference model here so MACE-MP
     # downloads land in the shared ~/.cache/mace
     if args.calc_type == 'mace':
@@ -625,6 +634,7 @@ async def main():
                 db_url=args.db_url,
                 retrain_len=args.retrain_len,
                 retrain_fraction=args.retrain_fraction,
+                weights_store=weights_store,
             )
             # shared by labeler and last_frame_error audit so both label and score frames the same way
             calc_factory = get_calc_factory(args.calc_type, args.calc_model, args.device_label, args.calc_task)
@@ -759,7 +769,7 @@ async def main():
                         advance_dynamics_task=advance_dynamics,
                         learner=learner,
                         run_dir=run_dir,
-                        weights=init_ensemble_weights,
+                        weights=init_weights_proxy,
                         device=args.device_dyn,
                         dyn_cls=get_dynamics_cls(cfg.dyn_cls),
                         dyn_kws=resolve_dyn_kws(cfg),
