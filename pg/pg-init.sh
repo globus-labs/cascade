@@ -36,7 +36,7 @@ cat >> "$PGDATA/postgresql.conf" <<EOF
 listen_addresses = '*'
 port = $PGPORT
 unix_socket_directories = '$SOCK'
-max_connections = 500
+max_connections = 5000
 shared_buffers = 1GB
 password_encryption = scram-sha-256
 logging_collector = off  # log to stdout (the screen session)
