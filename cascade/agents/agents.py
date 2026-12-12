@@ -10,6 +10,7 @@ import asyncio
 from asyncio import Event, Lock, wrap_future
 from functools import partial
 import logging
+import pathlib
 from copy import deepcopy
 from dataclasses import replace
 
@@ -32,6 +33,14 @@ from cascade.agents.config import (
 from cascade.agents.db_orm import TrajectoryDB
 from cascade.agents.task import audit_with_random_failure
 from cascade.model import Chunk, TrainingFrame
+
+
+def save_model_version(model_dir: pathlib.Path, version: int, weights: list[bytes]) -> None:
+    """Write each ensemble member's serialized weights to ``model_dir/v{version}/member{i}.pt``"""
+    version_dir = pathlib.Path(model_dir) / f'v{version}'
+    version_dir.mkdir(parents=True, exist_ok=True)
+    for i, member in enumerate(weights):
+        (version_dir / f'member{i}.pt').write_bytes(member)
 
 
 def store_labeled_frame(traj_db: TrajectoryDB, run_id: str, frame: TrainingFrame, error_fn, uq_field: str) -> None:
@@ -845,6 +854,9 @@ class DatabaseMonitor(CascadeAgent):
                 self.last_train_count = current_count
 
                 self.model_version += 1
+
+                if self.config.model_dir is not None:
+                    await asyncio.to_thread(save_model_version, self.config.model_dir, self.model_version, weights)
 
                 if self.config.weights_store is not None:
                     weights = await asyncio.to_thread(self.config.weights_store.proxy, weights)

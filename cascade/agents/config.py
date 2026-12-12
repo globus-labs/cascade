@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         Chunk
     )
     import pandas as pd
+    import pathlib
     from proxystore.store import Store
     from cascade.learning.finetuning import MultiHeadConfig, ReplaySampler
 
@@ -194,3 +195,6 @@ class DatabaseMonitorConfig(CascadeAgentConfig):
     weights_store: Store | None = None
     """If set, each new model version is put in this store once and the dynamics runners receive a
     proxy, so dynamics tasks carry a small reference instead of a full copy of the weights"""
+    model_dir: pathlib.Path | None = None
+    """If set, each new model version's ensemble members are written to ``model_dir/v{N}/member{i}.pt``
+    (N matches model_version), so every model version can be evaluated later"""
