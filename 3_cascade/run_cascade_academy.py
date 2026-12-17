@@ -37,6 +37,7 @@ from cascade.agents.agents import (
     Labeler,
     Trainer,
     Controller,
+    save_model_version,
 )
 from cascade.agents.executors import PriorityExecutor
 from cascade.agents.config import (
@@ -505,6 +506,9 @@ async def main():
     # Dynamics tasks get the weights as a ProxyStore proxy (one file per model version, under the run
     # directory so compute nodes can read it) instead of a full copy each, which otherwise fills the
     # controller and interchange memory with one copy per task in flight
+    # keep every model version on disk (v0 = initial weights; DatabaseMonitor writes the rest)
+    save_model_version(run_dir / 'models', 0, init_ensemble_weights)
+
     weights_store = Store('cascade-weights', FileConnector(str(run_dir / 'proxystore')))
     register_store(weights_store)
     init_weights_proxy = weights_store.proxy(init_ensemble_weights)
@@ -635,6 +639,7 @@ async def main():
                 retrain_len=args.retrain_len,
                 retrain_fraction=args.retrain_fraction,
                 weights_store=weights_store,
+                model_dir=run_dir / 'models',
             )
             # shared by labeler and last_frame_error audit so both label and score frames the same way
             calc_factory = get_calc_factory(args.calc_type, args.calc_model, args.device_label, args.calc_task)
