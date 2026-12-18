@@ -256,15 +256,21 @@ class DynamicsRunner(CascadeAgent):
                 event_type=ChunkEventType.AUDIT_PASSED if audit_result.status == AuditStatus.PASSED else ChunkEventType.AUDIT_FAILED,
             )
 
+            # chunk_atoms includes one leading frame duplicating the previous
+            # chunk's endpoint (ASE calls observers once before the first step of
+            # a freshly-constructed Dynamics object) -- len(chunk_atoms) - 1 is
+            # always the real number of new steps integrated.
+            n_new_steps = len(chunk_atoms) - 1
+            last_atoms = chunk_atoms[-1]
+            # drop the chunk now; otherwise these loop locals keep every frame alive while this runner
+            # waits for weights and while its next chunk runs (one chunk per trajectory in the driver)
+            del chunk, chunk_atoms, chunk_future, wrapped_future, frame_ids
+
             # handle audit result
             if audit_result.status == AuditStatus.PASSED:
 
                 self.logger.info(f"Audit status passed for traj {self.config.traj_id} chunk {self.chunk_ix} attempt {self.attempt}")
-                # chunk_atoms includes one leading frame duplicating the previous
-                # chunk's endpoint (ASE calls observers once before the first step of
-                # a freshly-constructed Dynamics object) -- len(chunk_atoms) - 1 is
-                # always the real number of new steps integrated.
-                self.timestep += len(chunk_atoms) - 1
+                self.timestep += n_new_steps
                 self.logger.info(f"On timestep {self.timestep} of {self.config.n_steps}")
                 self.done = self.timestep >= self.config.n_steps
                 if self.done:
@@ -274,7 +280,7 @@ class DynamicsRunner(CascadeAgent):
                     self.agent_shutdown()
                 else:
                     # audit passed but not done: use the new atoms to run a new chunk in next pass of while loop
-                    self.atoms = chunk_atoms[-1]
+                    self.atoms = last_atoms
                     self.dyn_state = new_dyn_state
                     self.chunk_ix += 1
                     self.attempt = 0
