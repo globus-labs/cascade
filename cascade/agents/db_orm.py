@@ -9,6 +9,7 @@ import contextlib
 import gc
 import json
 import logging
+import threading
 import time
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
@@ -43,6 +44,33 @@ Base = declarative_base()
 
 GC_INTERVAL_S = 60.
 _last_gc = 0.
+
+# One engine (and connection pool) per process per URL, shared by every TrajectoryDB. With one engine per
+# agent, each DynamicsRunner kept its own connection, and libpq never shrinks a connection's send buffer,
+# so the driver held one chunk-sized buffer per trajectory (see 3_cascade/14_memray_debug_driver_memory.ipynb).
+# The shared pool must cover the most concurrent checkouts: asyncio.to_thread's default 32 workers
+# (write_frames) plus the event-loop thread. SQLAlchemy's default 5 + 10 would block and time out after 30 s.
+PG_POOL_SIZE = 10
+PG_MAX_OVERFLOW = 30
+_ENGINES: dict[str, Engine] = {}
+_ENGINES_LOCK = threading.Lock()
+
+
+def _get_engine(db_url: str) -> tuple[Engine, bool]:
+    """Return this process's engine for ``db_url``, creating it on first use
+
+    Returns:
+        The engine, and whether it was newly created
+    """
+    with _ENGINES_LOCK:
+        engine = _ENGINES.get(db_url)
+        if engine is not None:
+            return engine, False
+        kwargs = {}
+        if db_url.startswith('postgresql'):
+            kwargs = dict(pool_size=PG_POOL_SIZE, max_overflow=PG_MAX_OVERFLOW)
+        engine = _ENGINES[db_url] = create_engine(db_url, echo=False, **kwargs)
+        return engine, True
 
 
 class DBTrajectory(Base):
@@ -306,10 +334,9 @@ class TrajectoryDB:
         self.db_url = db_url
         self._logger = logger or logging.getLogger(__name__)
         
-        # Create engine with default settings
-        self.engine = create_engine(db_url, echo=False)
+        self.engine, created = _get_engine(db_url)
         self.SessionLocal = sessionmaker(bind=self.engine, autocommit=False, autoflush=False)
-        self._logger.info(f"Created TrajectoryDB engine (id={id(self.engine)})")
+        self._logger.info(f"{'Created' if created else 'Reusing'} TrajectoryDB engine (id={id(self.engine)})")
         
     def create_tables(self):
         """Create all tables if they don't exist, and add any new enum values to existing enum types"""
