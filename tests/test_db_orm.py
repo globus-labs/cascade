@@ -34,6 +34,14 @@ def traj_db(temp_db_url) -> TrajectoryDB:
     return db
 
 
+def test_engine_shared_per_url(temp_db_url, tmpdir):
+    """TrajectoryDB objects for the same URL share one engine; a different URL gets its own"""
+    a, b = TrajectoryDB(temp_db_url), TrajectoryDB(temp_db_url)
+    assert a.engine is b.engine
+    other = TrajectoryDB(f"sqlite:///{Path(tmpdir) / 'other.db'}")
+    assert other.engine is not a.engine
+
+
 @pytest.fixture
 def ase_db(temp_db_url) -> connect:
     """Create an ASE database connection."""
