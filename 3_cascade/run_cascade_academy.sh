@@ -8,6 +8,10 @@ source /home/michael/miniconda3/etc/profile.d/conda.sh
 conda activate cascade
 
 source "${SLURM_SUBMIT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/env_setup.sh"
+# Limit glibc to 2 malloc arenas: with the default (8 per core) the driver kept freed memory in many
+# per-thread arenas (Academy runs each agent in its own thread); see 17_malloc_arena.ipynb
+export MALLOC_ARENA_MAX=2
+
 python run_cascade_academy.py \
     --max-workers 1 \
     --init-config-json init_config_mof_crystalline_1000K.json \
