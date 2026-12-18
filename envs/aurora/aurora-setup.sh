@@ -6,7 +6,7 @@ module load frameworks
 python3 -m venv ./venv --system-site-packages
 source ./venv/bin/activate
 
-pip install -e ".[mace]"
+pip install -e ".[mace,profiling]"
 
 # fairchem-core can't be installed normally on Aurora:
 #  - it requires torch~=2.13.0; Aurora's XPU torch is 2.13.0a0, a pre-release that pip

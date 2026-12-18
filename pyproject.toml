@@ -40,6 +40,9 @@ dependencies = [
 include = ['cascade*']
 
 [project.optional-dependencies]
+profiling = [
+    'memray',  # heap profiling of the driver process
+]
 test = [
     'nbstripout', # Used as a pre-commit hook
     'flake8',
