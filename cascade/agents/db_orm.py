@@ -48,10 +48,12 @@ _last_gc = 0.
 # One engine (and connection pool) per process per URL, shared by every TrajectoryDB. With one engine per
 # agent, each DynamicsRunner kept its own connection, and libpq never shrinks a connection's send buffer,
 # so the driver held one chunk-sized buffer per trajectory (see 3_cascade/14_memray_debug_driver_memory.ipynb).
-# The shared pool must cover the most concurrent checkouts: asyncio.to_thread's default 32 workers
-# (write_frames) plus the event-loop thread. SQLAlchemy's default 5 + 10 would block and time out after 30 s.
+# Academy runs every agent in its own thread with its own event loop, so concurrent checkouts scale with the
+# number of agents (~1 per trajectory); a capped pool ran out and timed out after 30 s. So overflow is
+# unlimited: PG_POOL_SIZE connections stay open, extra ones are opened on demand and closed when returned
+# (their buffers are freed with them).
 PG_POOL_SIZE = 10
-PG_MAX_OVERFLOW = 30
+PG_MAX_OVERFLOW = -1
 _ENGINES: dict[str, Engine] = {}
 _ENGINES_LOCK = threading.Lock()
 
